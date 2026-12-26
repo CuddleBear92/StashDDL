@@ -1,16 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api } from "../lib/api";
 import { useTauriEvent } from "../lib/events";
 import { formatBytes } from "../lib/media";
-import { notify } from "./Toasts";
 import { useInstallUpdate, usePendingUpdates } from "../lib/installUpdate";
 import { useNetworkPause } from "./NetworkPause";
 import { ChangelogOverlay } from "./ChangelogOverlay";
 
-type Phase = "idle" | "downloading" | "waiting" | "moving" | "backup" | "installing";
-type UpdateState = { phase: Phase; active: number; backupAttempt?: number | null };
+type Phase = "idle" | "downloading" | "waiting" | "moving" | "installing";
+type UpdateState = { phase: Phase; active: number };
 
 /**
  * Offers a new release and runs the update: download it, hold the queue so
@@ -44,10 +43,6 @@ export function UpdateBanner() {
     setPhase(state);
     if (state.phase === "idle" || state.phase === "downloading") setProgress(null);
   });
-  const skipBackup = useMutation({
-    mutationFn: api.updateSkipBackup,
-    onError: (e) => notify(String(e), "err"),
-  });
   const install = useInstallUpdate();
   const pending = usePendingUpdates();
   const running = install.isPending || pending.length > 0;
@@ -57,17 +52,14 @@ export function UpdateBanner() {
   const auto = settings.data?.autoInstallUpdates ?? false;
   const found = update.data;
   useEffect(() => {
-    if (paused || !auto || !found?.available || found.kind === "manual" || !found.version) return;
+    if (paused || !auto || !found?.available || found.kind === "manual" || found.automaticDeferred || !found.version) return;
     if (started.current === found.version || running) return;
     started.current = found.version;
     install.mutate(undefined);
-  }, [paused, auto, found?.available, found?.version, found?.kind, running]);
+  }, [paused, auto, found?.available, found?.version, found?.kind, found?.automaticDeferred, running]);
   const u = update.data;
   const picked = pending.find((v) => v !== undefined);
   if (!u?.available && !running) return null;
-  const backupAttempt = phase.phase === "backup" ? phase.backupAttempt : null;
-  const stoppingBackup = backupAttempt != null && skipBackup.variables === backupAttempt
-    && (skipBackup.isPending || skipBackup.data === true);
   return (
     <div className="update-banner">
       <div>
@@ -75,6 +67,7 @@ export function UpdateBanner() {
         <div className="small muted">
           {u?.currentVersion ? `v${u.currentVersion} → ` : ""}v{picked ?? u?.version ?? "…"}
           {!picked && u?.downgrade ? " (stable)" : ""}
+          {!running && u?.automaticDeferred ? " · deferred" : ""}
         </div>
       </div>
       {running && phase.phase === "moving" ? (
@@ -103,26 +96,11 @@ export function UpdateBanner() {
             </button>
           </div>
         </>
-      ) : running && backupAttempt != null ? (
-        <div className="row gap wrap small">
-          <span><span className="spinner" /> {stoppingBackup ? "Stopping the database backup…" : `Backing up the database… ${phase.active}%`}</span>
-          {!stoppingBackup && (
-            <button
-              className="btn small"
-              title="Install this update without a new database backup. Future updates still back up as usual."
-              onClick={() => skipBackup.mutate(backupAttempt)}
-            >
-              Skip database backup
-            </button>
-          )}
-        </div>
       ) : running ? (
         <div className="small">
           <span className="spinner" />{" "}
           {phase.phase === "installing"
             ? "Installing…"
-            : phase.phase === "backup"
-              ? `Backing up the database… ${phase.active}%`
             : progress
               ? `Downloading ${formatBytes(progress.downloaded)}${progress.total ? ` / ${formatBytes(progress.total)}` : ""}`
               : "Starting…"}

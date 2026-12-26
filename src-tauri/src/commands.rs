@@ -1737,7 +1737,7 @@ pub async fn check_update(
     core: S<'_>,
 ) -> Result<crate::updates::UpdateInfo> {
     let testing = core.settings().update_channel == "testing";
-    crate::updates::check(&app, &core.http, core.dirs.portable, testing).await
+    crate::updates::check(&app, &core.http, core.dirs.portable, testing, &core.dirs.data).await
 }
 
 /// The database backups, newest first.
@@ -1801,12 +1801,6 @@ pub fn update_install_now(core: S<'_>) {
     core.update_gate
         .force
         .store(true, std::sync::atomic::Ordering::SeqCst);
-}
-
-/// Skip the database backup for the active update attempt and no future one.
-#[tauri::command]
-pub fn update_skip_backup(core: S<'_>, attempt: u32) -> bool {
-    core.update_gate.skip_backup(attempt)
 }
 
 /// While an update waits for running downloads: give up and resume the queue.

@@ -6,7 +6,7 @@ import type { ActivityJob } from "../lib/api";
 import { StashMascot } from "./StashMascot";
 
 type Layout = { bytes: number; optimized: boolean };
-export type OptimizationProgress = { job: ActivityJob | null; error: string | null };
+export type OptimizationProgress = { job: ActivityJob | null; error: string | null; mode?: "optimize" | "backup"; sanitize?: boolean; canChoose?: boolean };
 
 const notice = "stashddl.databaseOptimizationNotice.v1";
 const day = 24 * 60 * 60 * 1000;
@@ -139,6 +139,13 @@ export function DatabaseOptimizationScreen({ initial }: { initial: OptimizationP
     }, 1000);
     return () => { active = false; window.clearInterval(timer); };
   }, []);
+  const backup = status.mode === "backup";
+  const [choice, setChoice] = useState<"skip" | "cancel" | null>(null);
+  const choose = async (next: "skip" | "cancel") => {
+    setChoice(next);
+    try { if (!await invoke<boolean>("update_maintenance_choose", { skip: next === "skip" })) setChoice(null); }
+    catch { setChoice(null); }
+  };
   const job = status.job;
   const phase = job?.detail || "Preparing maintenance";
   const done = job?.done ?? 0;
@@ -153,16 +160,29 @@ export function DatabaseOptimizationScreen({ initial }: { initial: OptimizationP
       <div className="row" style={{ justifyContent: "center" }}>
         <StashMascot mood={status.error ? "disappointed" : step === 5 ? "finishing" : "waiting"} />
       </div>
-      <h1 id="optimization-title">{status.error ? "Optimization didn’t finish" : "Optimizing database"}</h1>
+      <h1 id="optimization-title">{backup ? status.error ? "Update didn’t finish" : "Preparing database backup" : status.error ? "Optimization didn’t finish" : "Optimizing database"}</h1>
       {status.error ? <>
         <p role="alert">{status.error}</p>
         <p className="muted">The original database was kept.</p>
         <button className="btn" onClick={() => void invoke("database_optimization_leave")}>Reopen The Argonaut</button>
       </> : <>
-        <p className="muted">The Argonaut is locked and offline until this finishes. Your original database is backed up before a verified copy replaces it.</p>
+        <p className="muted">{backup
+          ? status.sanitize
+            ? "Argonaut is offline while a detached, sanitized copy is made and compressed. This takes longer and requires more temporary storage."
+            : "Argonaut is offline while the original database is compressed and verified, without making a temporary full copy. Keep this private rollback archive safe."
+          : "The Argonaut is locked and offline until this finishes. Your original database is backed up before a verified copy replaces it."}</p>
         <p aria-live="polite">{step ? `Step ${step} of 5 · ` : ""}{phase}</p>
-        <progress aria-label="Current optimization step" max={total || 1} value={total > 0 ? done : undefined} />
-        <p className="muted small">{total > 0 ? `${Math.min(100, Math.floor(done / total * 100))}% of this step · ` : ""}Elapsed: {time((Date.now() - started) / 1000)}{eta != null ? ` · About ${time(eta)} left in this step` : ""}</p>
+        <progress aria-label={backup ? "Database backup and verification" : "Current optimization step"} max={total || 1} value={total > 0 ? done : undefined} />
+        <p className="muted small">{total > 0 ? `${Math.min(100, Math.floor(done / total * 100))}% ${backup ? "of backup" : "of this step"} · ` : ""}Elapsed: {time((Date.now() - started) / 1000)}{eta != null ? ` · About ${time(eta)} left in this step` : ""}</p>
+        {backup && status.canChoose && <div className="row gap wrap" style={{ justifyContent: "center" }}>
+          <button className="btn" disabled={choice === "cancel"} onClick={() => void choose("cancel")}>
+            {choice === "cancel" ? "Cancelling…" : "Cancel update"}
+          </button>
+          <button className="btn" disabled={choice != null} onClick={() => {
+            if (window.confirm("Install this update without a new rollback backup? Future updates will still back up normally.")) void choose("skip");
+          }}> {choice === "skip" ? "Stopping backup…" : "Skip backup and install"}</button>
+        </div>}
+
       </>}
     </section>
   </main>;

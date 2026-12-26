@@ -140,6 +140,8 @@ pub struct Settings {
     pub update_channel: String,
     /// Back up the database before installing an update.
     pub update_backups: bool,
+    /// Opt into a slower detached, credential-scrubbed update backup.
+    pub update_backups_sanitize: bool,
     /// How many of those backups to keep.
     pub update_backups_keep: u32,
     /// Downloaded videos play muted in place of the thumbnail on post cards
@@ -342,6 +344,7 @@ impl Default for Settings {
             auto_install_updates: false,
             update_channel: "stable".into(),
             update_backups: true,
+            update_backups_sanitize: false,
             update_backups_keep: 5,
             card_videos: false,
             card_videos_max: 0,

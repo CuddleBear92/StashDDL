@@ -85,6 +85,7 @@ mod thumbs;
 mod tray;
 mod window_state;
 mod updates;
+mod update_maintenance;
 mod variants;
 mod versions;
 
@@ -365,6 +366,9 @@ pub fn run() {
             );
             backup::clean_abandoned(&dirs.data);
             // A backup chosen in Settings → Updates replaces the database.
+            if update_maintenance::start(app.handle(), &dirs.data, dirs.portable)? {
+                return Ok(());
+            }
             if db_optimization::start(app.handle(), &dirs.data)? {
                 return Ok(());
             }
@@ -402,6 +406,7 @@ pub fn run() {
             db_optimization::database_optimization_start,
             db_optimization::database_optimization_progress,
             db_optimization::database_optimization_leave,
+            update_maintenance::update_maintenance_choose,
             commands::get_sites,
             commands::hydrus_status,
             commands::hydrus_test,
@@ -676,7 +681,6 @@ pub fn run() {
             commands::force_refresh_creator_posts,
             commands::install_update,
             commands::update_install_now,
-            commands::update_skip_backup,
             commands::update_cancel,
             commands::update_holding_queue,
             commands::get_index_status,

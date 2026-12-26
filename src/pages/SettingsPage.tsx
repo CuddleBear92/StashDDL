@@ -1065,11 +1065,15 @@ function BackupsCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(
   return (
     <section className="card">
       <h2>Database backups</h2>
-      <p className="muted small">New update backups, manual backups, and exported database copies omit remembered sign-in passwords. You may need to sign in again after restoring. Copies can still contain active sessions, API keys, and other private settings.</p>
+      <p className="muted small">Update backups are personal rollback archives and preserve the whole database by default. Keep them private: they may contain account credentials, sessions, and historical settings. Manual backups and database exports retain their existing credential-scrubbing behavior. Even sanitized copies can contain private data.</p>
       <OptimizeDatabaseButton />
       <label className="check">
         <input type="checkbox" checked={s.updateBackups} onChange={(e) => set("updateBackups", e.target.checked)} />
         Back up the database before each update
+      </label>
+      <label className="check">
+        <input type="checkbox" disabled={!s.updateBackups} checked={s.updateBackupsSanitize} onChange={(e) => set("updateBackupsSanitize", e.target.checked)} />
+        Remove remembered credentials from update backups (slower; requires extra temporary disk space)
       </label>
       <label>
         Backups to keep
@@ -1083,9 +1087,7 @@ function BackupsCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(
         />
       </label>
       <p className="muted small">
-        The backup is made after running downloads finish, just before the update installs, and shows in the sidebar's
-        update box. It's a 7z file (7-Zip opens it) named after the version that used the database. Large databases can
-        take a while to copy and compress.
+        After downloading the verified update and finishing active work, Argonaut restarts into dedicated database maintenance. It checkpoints the database and compresses it directly without creating a full temporary database copy unless sanitizing. The completed 7z archive is verified before installation.
       </p>
       <div className="row gap wrap">
         <button className="btn small" disabled={now.isPending} onClick={() => now.mutate()}>
@@ -1097,13 +1099,14 @@ function BackupsCard({ s, set }: { s: Settings; set: <K extends keyof Settings>(
       </div>
       {backups.length > 0 && (
         <table className="table small" style={{ marginTop: 8 }}>
-          <thead><tr><th>Version</th><th>Created</th><th>Layout</th><th>Size</th><th aria-label="Actions" /></tr></thead>
+          <thead><tr><th>Version</th><th>Created</th><th>Layout</th><th>Mode</th><th>Size</th><th aria-label="Actions" /></tr></thead>
           <tbody>
             {backups.map((b) => (
               <tr key={b.name}>
                 <td>v{b.version}</td>
                 <td className="muted">{new Date(b.created * 1000).toLocaleString()}</td>
                 <td><DatabaseLayoutLabel optimized={b.optimized} /></td>
+                <td>{b.mode === "raw" ? "Private rollback" : b.mode === "sanitized" ? "Sanitized" : "Unknown"}</td>
                 <td className="muted">{formatBytes(b.size)}</td>
                 <td>
                   <button className="link small" onClick={() => void restore(b.name, b.version)}>

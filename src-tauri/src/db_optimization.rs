@@ -1,9 +1,8 @@
 //! The normal Core is never started in the maintenance session. No app worker
 //! can modify the source between the backup, the compact copy and activation.
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
@@ -36,6 +35,9 @@ pub struct Session {
 pub struct Progress {
     job: Option<activity::Job>,
     error: Option<String>,
+    mode: &'static str,
+    sanitize: bool,
+    can_choose: bool,
 }
 
 pub(crate) fn optimized(conn: &rusqlite::Connection) -> Result<bool> {
@@ -99,19 +101,28 @@ pub fn database_optimization_start(
 
 #[tauri::command]
 pub fn database_optimization_progress(app: AppHandle<Rt>) -> Option<Progress> {
+    if let Some(session) = app.try_state::<crate::update_maintenance::Session>() {
+        let error = session.error.lock().clone();
+        return Some(Progress {
+            job: activity::jobs().into_iter().find(|j| j.kind == "db-backup"),
+            error,
+            mode: "backup", sanitize: session.sanitize, can_choose: session.can_choose(),
+        });
+    }
     let session = app.try_state::<Session>()?;
     let error = session.error.lock().unwrap().clone();
     Some(Progress {
         job: activity::jobs()
             .into_iter()
             .find(|j| matches!(j.kind.as_str(), "db-optimize" | "booru-export")),
-        error,
+        error, mode: "optimize", sanitize: false, can_choose: false,
     })
 }
 
 #[tauri::command]
 pub fn database_optimization_leave(app: AppHandle<Rt>) {
-    if app
+    if app.try_state::<crate::update_maintenance::Session>()
+        .is_some_and(|s| s.error.lock().is_some()) || app
         .try_state::<Session>()
         .is_some_and(|s| s.error.lock().unwrap().is_some())
     {
@@ -141,14 +152,6 @@ pub(crate) fn start(app: &AppHandle<Rt>, data: &Path) -> Result<bool> {
     Ok(true)
 }
 
-struct Workspace(PathBuf);
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 fn optimize(data: &Path, version: &str) -> Result<()> {
     let job = activity::start("db-optimize", "Optimizing the database");
     job.detail("Checking disk space");
@@ -163,14 +166,8 @@ fn optimize(data: &Path, version: &str) -> Result<()> {
             "Not enough free disk space to back up and optimize safely.",
         ));
     }
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let dir = data.join(format!(".stashddl-optimize-{}-{stamp}", std::process::id()));
-    fs::create_dir(&dir)?;
-    let workspace = Workspace(dir);
-    let candidate = workspace.0.join("candidate.db");
+    let workspace = tempfile::Builder::new().prefix(".stashddl-optimize-").tempdir_in(data)?;
+    let candidate = workspace.path().join("candidate.db");
 
     // Opens the current schema without migrations, housekeeping or worker jobs.
     let db = Db::open_for_maintenance(&live)?;
@@ -225,6 +222,7 @@ mod tests {
         assert!(!optimized(&db.conn().unwrap()).unwrap());
         drop(db);
         optimize(data.path(), "0.2.999").unwrap();
+        assert!(!fs::read_dir(data.path()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(".stashddl-optimize-")));
         assert_eq!(backup::list(data.path()).len(), 1);
         let db = Db::open(&live).unwrap();
         assert_eq!(
@@ -256,6 +254,7 @@ mod tests {
             .unwrap();
         drop(db);
         assert!(optimize(data.path(), "0.2.999").is_err());
+        assert!(!fs::read_dir(data.path()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(".stashddl-optimize-")));
         let db = Db::open_for_maintenance(&live).unwrap();
         assert_eq!(
             db.get_setting("fixture").unwrap().as_deref(),

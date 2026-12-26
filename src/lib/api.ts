@@ -661,6 +661,7 @@ export interface DbBackup {
   created: number;
   size: number;
   optimized: boolean | null;
+  mode?: "raw" | "sanitized" | null;
 }
 
 /** A broken post reported to its site. */
@@ -1012,6 +1013,7 @@ export interface Settings {
   updateChannel: string;
   /** Back up the database before installing an update. */
   updateBackups: boolean;
+  updateBackupsSanitize: boolean;
   updateBackupsKeep: number;
   /** Downloaded videos play muted on post cards instead of the thumbnail. */
   cardVideos: boolean;
@@ -1681,6 +1683,7 @@ export interface UpdateInfo {
   /** installer: self-installs; portable: swaps its exe; manual: download by hand */
   kind: "installer" | "portable" | "manual";
   releaseUrl: string;
+  automaticDeferred?: boolean;
 }
 
 export interface Subscription {
@@ -2175,7 +2178,6 @@ export const api = {
   backupRestore: (name: string) => invoke<void>("backup_restore", { name }),
   backupsOpenFolder: () => invoke<void>("backups_open_folder"),
   updateInstallNow: () => invoke<void>("update_install_now"),
-  updateSkipBackup: (attempt: number) => invoke<boolean>("update_skip_backup", { attempt }),
   updateCancel: () => invoke<void>("update_cancel"),
   updateHoldingQueue: () => invoke<boolean>("update_holding_queue"),
   creatorStats: (r: Ref, merged = false) => invoke<CreatorStats>("creator_stats", { ...r, merged }),
