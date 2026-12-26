@@ -98,10 +98,12 @@ jobs:
           rm -rf "$out/zip"
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             npx tauri signer sign "$out/Argonaut_${VERSION}_x64-portable.exe"
-            # Existing portable clients request the legacy name directly, even
-            # when skipping versions. Keep a byte-identical signed alias.
-            cp "$out/Argonaut_${VERSION}_x64-portable.exe" "$out/StashDDL_${VERSION}_x64-portable.exe"
-            cp "$out/Argonaut_${VERSION}_x64-portable.exe.sig" "$out/StashDDL_${VERSION}_x64-portable.exe.sig"
+            # Testing 554 was the bridge. Stable still needs its own bridge
+            # before removing these compatibility aliases.
+            if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+              cp "$out/Argonaut_${VERSION}_x64-portable.exe" "$out/StashDDL_${VERSION}_x64-portable.exe"
+              cp "$out/Argonaut_${VERSION}_x64-portable.exe.sig" "$out/StashDDL_${VERSION}_x64-portable.exe.sig"
+            fi
           fi
           ls -la "$out"
 
