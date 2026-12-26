@@ -1233,7 +1233,7 @@ impl Core {
         }
 
         let (keys, fill) = {
-            let conn = self.db.conn()?;
+            let conn = self.db.export_connection()?;
             let keys = if reuse_published {
                 // The managed export derives its total from retained ranges.
                 vec![(selected.unwrap().to_owned(), 0)]
@@ -1278,7 +1278,7 @@ impl Core {
                 let published = contribution.as_ref().unwrap().1.packs.iter()
                     .find(|p| p.booru.as_deref() == Some(key.as_str()))
                     .ok_or_else(|| Error::other("Published site pack is missing"))?;
-                let conn = self.db.conn()?;
+                let conn = self.db.export_connection()?;
                 let pack = dirty::export(
                     &conn, dir, key, &label, published, &previous,
                     fill.iter().filter(|f| &f.0 == key).cloned().collect(),
@@ -1301,9 +1301,10 @@ impl Core {
             let mut site_read = 0u64;
             // Keep one stable ID-range chunk rather than all millions of tags
             // in memory. The WAL reader gives the whole site a consistent
-            // snapshot; drop it before computing final counts and manifest.
+            // snapshot; keep manual exports outside the foreground pool,
+            // and drop the reader before computing final counts and manifest.
             {
-                let conn = self.db.conn()?;
+                let conn = self.db.export_connection()?;
                 let mut st = conn.prepare(
                     &format!("{EXPORT_ROWS} ORDER BY CAST(post_id AS INTEGER), post_id"),
                 )?;

@@ -708,19 +708,23 @@ impl Core {
             return Err(Error::other("booru returned an incomplete ID-range page"));
         }
         let lowest = ids.last().and_then(|id| id.parse::<i64>().ok());
-        let mut conn = self.db.conn()?;
-        let tx = conn.write_transaction()?;
-        for p in &posts {
-            if p.id.parse::<i64>().is_ok_and(|id| (low..=high).contains(&id)) {
-                crate::boorus::save_post(&tx, p, None)?;
+        let db = self.db.clone();
+        tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+            let mut conn = db.conn()?;
+            let tx = conn.write_transaction()?;
+            for p in &posts {
+                if p.id.parse::<i64>().is_ok_and(|id| (low..=high).contains(&id)) {
+                    crate::boorus::save_post(&tx, p, None)?;
+                }
             }
-        }
-        // An adapter can receive a short page at its own per-request limit.
-        // Continue from the observed floor, rather than treating short as done.
-        let next = lowest.filter(|&floor| floor > low).map(|floor| exclusive_cursor(b, floor));
-        let matched = posts.iter().any(|p| p.id.parse::<i64>().is_ok_and(|id| (low..=high).contains(&id)));
-        finish_audit_page(&tx, id, next.as_deref(), matched, now())?;
-        tx.commit()?;
+            // An adapter can receive a short page at its own per-request limit.
+            // Continue from the observed floor, rather than treating short as done.
+            let next = lowest.filter(|&floor| floor > low).map(|floor| exclusive_cursor(b, floor));
+            let matched = posts.iter().any(|p| p.id.parse::<i64>().is_ok_and(|id| (low..=high).contains(&id)));
+            finish_audit_page(&tx, id, next.as_deref(), matched, now())?;
+            tx.commit()?;
+            Ok(())
+        }).await.map_err(|e| Error::other(e.to_string()))??;
         Ok(true)
     }
 
@@ -750,38 +754,43 @@ impl Core {
         }
         let stop = state.stop(numeric, b.family() == Family::Sankaku, &ids, next.as_deref());
         let run_head = state.checked_head(&ids);
-        let mut conn = self.db.conn()?;
-        let tx = conn.write_transaction()?;
-        for p in &posts {
-            crate::boorus::save_post(&tx, p, None)?;
-        }
-        match stop {
-            Some(advance) => {
-                let head = if advance { run_head } else { state.head };
-                tx.execute(
-                    "INSERT INTO booru_catchup(booru, search, head, unverified) VALUES (?1, ?2, ?3, ?4)
-                     ON CONFLICT(booru, search) DO UPDATE SET head=excluded.head, run_head=NULL, cursor=NULL, pages=0, unverified=excluded.unverified",
-                    params![b.key(), search, head, !advance],
-                )?;
-                tx.execute(
-                    "UPDATE booru_fill SET done_at=?3, updated_at=?3, pages=pages+1 WHERE booru=?1 AND search=?2",
-                    params![b.key(), search, now()],
-                )?;
-                if !advance {
-                    log::info!("{}: cache catch-up could not confirm its previous checkpoint", b.host());
+        let db = self.db.clone();
+        let search = search.to_owned();
+        tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+            let mut conn = db.conn()?;
+            let tx = conn.write_transaction()?;
+            for p in &posts {
+                crate::boorus::save_post(&tx, p, None)?;
+            }
+            match stop {
+                Some(advance) => {
+                    let head = if advance { run_head } else { state.head };
+                    tx.execute(
+                        "INSERT INTO booru_catchup(booru, search, head, unverified) VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT(booru, search) DO UPDATE SET head=excluded.head, run_head=NULL, cursor=NULL, pages=0, unverified=excluded.unverified",
+                        params![b.key(), search, head, !advance],
+                    )?;
+                    tx.execute(
+                        "UPDATE booru_fill SET done_at=?3, updated_at=?3, pages=pages+1 WHERE booru=?1 AND search=?2",
+                        params![b.key(), search, now()],
+                    )?;
+                    if !advance {
+                        log::info!("{}: cache catch-up could not confirm its previous checkpoint", b.host());
+                    }
+                }
+                None => {
+                    tx.execute(
+                        "INSERT INTO booru_catchup(booru, search, run_head, cursor, pages) VALUES (?1, ?2, ?3, ?4, 1)
+                         ON CONFLICT(booru, search) DO UPDATE SET run_head=excluded.run_head, cursor=excluded.cursor, pages=booru_catchup.pages+1",
+                        params![b.key(), search, run_head, next],
+                    )?;
+                    tx.execute("UPDATE booru_fill SET pages=pages+1 WHERE booru=?1 AND search=?2",
+                        params![b.key(), search])?;
                 }
             }
-            None => {
-                tx.execute(
-                    "INSERT INTO booru_catchup(booru, search, run_head, cursor, pages) VALUES (?1, ?2, ?3, ?4, 1)
-                     ON CONFLICT(booru, search) DO UPDATE SET run_head=excluded.run_head, cursor=excluded.cursor, pages=booru_catchup.pages+1",
-                    params![b.key(), search, run_head, next],
-                )?;
-                tx.execute("UPDATE booru_fill SET pages=pages+1 WHERE booru=?1 AND search=?2",
-                    params![b.key(), search])?;
-            }
-        }
-        tx.commit()?;
+            tx.commit()?;
+            Ok(())
+        }).await.map_err(|e| Error::other(e.to_string()))??;
         Ok(true)
     }
 
@@ -833,31 +842,38 @@ impl Core {
         if !fill_cursor_advances(cursor.as_deref(), next_cursor.as_deref()) {
             return Err(crate::error::Error::other(format!("{} cache fill did not advance", b.host())));
         }
-        // Commit each fetched page and its resume cursor together. Don't
-        // keep one writer transaction open across requests or page gaps.
-        let mut conn = self.db.conn()?;
-        let tx = conn.write_transaction()?;
-        for p in &posts {
-            crate::boorus::save_post(&tx, p, None)?;
-        }
-        if cursor.is_none() && !custom_order(&search) && (!id_paging(b) || strict_id_page(&ids, None)) {
-            if let Some(head) = ids.first() {
+        let head = if cursor.is_none() && !custom_order(&search) && (!id_paging(b) || strict_id_page(&ids, None)) {
+            ids.first().map(|id| (*id).to_owned())
+        } else { None };
+        let db = self.db.clone();
+        // Keep SQLite's write wait off the async runtime. The outer page
+        // permit and update-work guard remain held until this worker joins.
+        tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+            // Commit each fetched page and its resume cursor together. Don't
+            // keep one writer transaction open across requests or page gaps.
+            let mut conn = db.conn()?;
+            let tx = conn.write_transaction()?;
+            for p in &posts {
+                crate::boorus::save_post(&tx, p, None)?;
+            }
+            if let Some(head) = head {
                 tx.execute(
                     "INSERT OR IGNORE INTO booru_catchup(booru, search, head) VALUES (?1, ?2, ?3)",
                     params![b.key(), search, head],
                 )?;
             }
-        }
-        let end = next_cursor.is_none();
-        tx.execute(
-            "INSERT INTO booru_fill (booru, search, cursor, done_at, pages, updated_at)
-             VALUES (?1, ?2, ?3, ?4, 1, ?5)
-             ON CONFLICT(booru, search) DO UPDATE SET cursor = excluded.cursor, done_at = excluded.done_at,
-               pages = pages + 1, updated_at = excluded.updated_at",
-            params![b.key(), search, if end { None } else { next_cursor }, end.then(now), now()],
-        )?;
-        tx.commit()?;
-        log::debug!("{}: cache fill “{}”: {} posts{}", b.host(), search, posts.len(), if end { ", done" } else { "" });
+            let end = next_cursor.is_none();
+            tx.execute(
+                "INSERT INTO booru_fill (booru, search, cursor, done_at, pages, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, 1, ?5)
+                 ON CONFLICT(booru, search) DO UPDATE SET cursor = excluded.cursor, done_at = excluded.done_at,
+                   pages = pages + 1, updated_at = excluded.updated_at",
+                params![b.key(), search, if end { None } else { next_cursor }, end.then(now), now()],
+            )?;
+            tx.commit()?;
+            log::debug!("{}: cache fill “{}”: {} posts{}", b.host(), search, posts.len(), if end { ", done" } else { "" });
+            Ok(())
+        }).await.map_err(|e| Error::other(e.to_string()))??;
         Ok(true)
     }
 }

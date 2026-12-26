@@ -185,22 +185,60 @@ pub(super) fn export(
     let mut read = 0u64;
     let mut canonical = true;
     let mut buckets = BTreeMap::new();
-    if let Some(base) = baseline {
+
+    // Capture the generations and the list of canonical ranges together.
+    // A first export scans IDs only here; no tags, sorting all post contents,
+    // or compression while holding that initial WAL snapshot.
+    let ranges: Vec<i64> = if let Some(base) = baseline {
         buckets = base.buckets;
-        // Include deleted, inserted and changed ranges. Clean publication
-        // avoids touching the post/tag tables at all.
-        for (&id, &generation) in &generations {
-            if id < 0 || base.generations.get(&id) == Some(&generation) { continue; }
-            let mut rows = Vec::new();
-            let mut st = tx.prepare(&format!("{EXPORT_ROWS} AND post_id BETWEEN ?2 AND ?3
-                AND LENGTH(post_id)=?4 ORDER BY post_id"))?;
-            for (low, high, len) in intervals(id) {
-                for row in st.query_map(params![key, low, high, len as i64], decode_export_row)? {
-                    rows.push(row?);
-                    read += 1;
-                    if read % 10_000 == 0 { progress(read, buckets.len()); }
+        generations.iter().filter_map(|(&id, &generation)| {
+            (id >= 0 && base.generations.get(&id) != Some(&generation)).then_some(id)
+        }).collect()
+    } else {
+        let mut st = tx.prepare(&format!(
+            "SELECT DISTINCT CASE WHEN CAST(post_id AS INTEGER) >= 0
+                AND CAST(CAST(post_id AS INTEGER) AS TEXT) = post_id
+                THEN CAST(post_id AS INTEGER)/{SHARD_ID_SPAN} ELSE -1 END
+             FROM booru_posts WHERE booru=?1 AND via_hydrus=0 ORDER BY 1"
+        ))?;
+        let rows = st.query_map([key], |r| r.get::<_, i64>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        rows
+    };
+
+    if !ranges.contains(&-1) {
+        tx.commit()?;
+        for id in ranges {
+            // Each range gets its own consistent read snapshot. Release it
+            // before compression; a writer may commit and checkpoint while
+            // this range is being packed. Retain the INITIAL generations,
+            // not the latest ones: edits/new ranges during export remain
+            // conservatively dirty even if some were captured in later reads.
+            let rows = {
+                let tx = conn.unchecked_transaction()?;
+                let mut rows = Vec::new();
+                {
+                    let mut st = tx.prepare(&format!("{EXPORT_ROWS} AND post_id BETWEEN ?2 AND ?3
+                        AND LENGTH(post_id)=?4 ORDER BY post_id"))?;
+                    for (low, high, len) in intervals(id) {
+                        for row in st.query_map(params![key, low, high, len as i64], decode_export_row)? {
+                            let row = row?;
+                            // A concurrent insertion of a noncanonical text
+                            // ID that lexically falls in this range belongs
+                            // to a subsequent full fallback, not this pack.
+                            if !valid_id(&row.id) { continue; }
+                            rows.push(row);
+                            read += 1;
+                            if read % 10_000 == 0 { progress(read, buckets.len()); }
+                        }
+                    }
                 }
-            }
+                tx.commit()?;
+                rows
+            };
+            // The progress callback and compressor run without an active
+            // read transaction. A clean baseline never reads post rows.
+            progress(read, buckets.len());
             buckets.remove(&id);
             if !rows.is_empty() {
                 buckets.insert(id, pack_bucket(dir, key, &meta, &rows, previous)?);
@@ -208,37 +246,40 @@ pub(super) fn export(
             progress(read, buckets.len());
         }
     } else {
-        let mut st = tx.prepare(&format!("{EXPORT_ROWS} ORDER BY CAST(post_id AS INTEGER), post_id"))?;
-        let mut chunk = Vec::<Row>::new();
-        // Opaque IDs may revisit buckets; preserve legacy chunk boundaries
-        // and decline to save a baseline.
-        let mut flush = |rows: &mut Vec<Row>| -> Result<()> {
-            if rows.is_empty() { return Ok(()); }
-            let id = shard_bucket(&rows[0].id);
-            let packed = pack_bucket(dir, key, &meta, rows, previous)?;
-            let bucket: &mut Bucket = buckets.entry(id).or_insert_with(|| Bucket {
-                tags:0, media:MediaCounts::default(), files:Vec::new(),
-            });
-            bucket.tags += packed.tags;
-            bucket.media.add(packed.media);
-            bucket.files.extend(packed.files);
-            rows.clear();
-            Ok(())
-        };
-        for row in st.query_map([key], decode_export_row)? {
-            let row = row?;
-            canonical &= valid_id(&row.id);
-            if chunk.len() >= SHARD_ID_SPAN as usize
-                || chunk.last().is_some_and(|prior| shard_bucket(&prior.id) != shard_bucket(&row.id)) {
-                flush(&mut chunk)?;
+        // Opaque/noncanonical IDs retain the existing exact full-snapshot
+        // ordering and archive boundaries on the dedicated exporter connection.
+        // Such a pack cannot establish a numeric-range reuse baseline.
+        {
+            let mut st = tx.prepare(&format!("{EXPORT_ROWS} ORDER BY CAST(post_id AS INTEGER), post_id"))?;
+            let mut chunk = Vec::<Row>::new();
+            let mut flush = |rows: &mut Vec<Row>| -> Result<()> {
+                if rows.is_empty() { return Ok(()); }
+                let id = shard_bucket(&rows[0].id);
+                let packed = pack_bucket(dir, key, &meta, rows, previous)?;
+                let bucket: &mut Bucket = buckets.entry(id).or_insert_with(|| Bucket {
+                    tags:0, media:MediaCounts::default(), files:Vec::new(),
+                });
+                bucket.tags += packed.tags;
+                bucket.media.add(packed.media);
+                bucket.files.extend(packed.files);
+                rows.clear();
+                Ok(())
+            };
+            for row in st.query_map([key], decode_export_row)? {
+                let row = row?;
+                canonical &= valid_id(&row.id);
+                if chunk.len() >= SHARD_ID_SPAN as usize
+                    || chunk.last().is_some_and(|prior| shard_bucket(&prior.id) != shard_bucket(&row.id)) {
+                    flush(&mut chunk)?;
+                }
+                chunk.push(row);
+                read += 1;
+                if read % 10_000 == 0 { progress(read, 0); }
             }
-            chunk.push(row);
-            read += 1;
-            if read % 10_000 == 0 { progress(read, 0); }
+            flush(&mut chunk)?;
         }
-        flush(&mut chunk)?;
+        tx.commit()?;
     }
-    tx.commit()?;
     let snapshot = Snapshot { codec:1, epoch, generations, buckets };
     let mut media = MediaCounts::default();
     for bucket in snapshot.buckets.values() { media.add(bucket.media); }
@@ -391,6 +432,39 @@ mod tests {
         assert_eq!(contents(&next), full(&c));
         assert_ne!(contents(&next), contents(&candidate));
         eprintln!("4,000 posts: initial {initial:?}, clean {clean_time:?} (0 rows), 2 changed ranges {changed_time:?} (2,001 rows)");
+    }
+
+    #[test]
+    fn canonical_export_releases_snapshot_before_packing_and_tracks_later_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("checkpoint.db");
+        let c = fixture(&path);
+        put(&c, "1");
+        put(&c, "500001");
+        let writer = Connection::open(&path).unwrap();
+        let once = std::cell::Cell::new(false);
+        let (pack, read) = prepare(&c, &empty(), |n, _| {
+            // One post per range: this callback happens after reading that
+            // range and before compression, not from inside the row loop.
+            if n == 1 && !once.replace(true) {
+                writer.execute("UPDATE booru_posts SET width=123 WHERE post_id='1'", []).unwrap();
+                writer.execute("UPDATE booru_posts SET height=456 WHERE post_id='500001'", []).unwrap();
+                put(&writer, "1000001");
+                let checkpoint: (i64, i64, i64) = writer.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [],
+                    |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+                assert_eq!(checkpoint, (0,0,0), "compression must not pin the WAL");
+            }
+        });
+        assert_eq!(read, 2);
+        promote(&c, SITE, &pack).unwrap();
+        // Both changed ranges and the newly inserted range remain dirty,
+        // including the edit already visible in the later range snapshot.
+        let (next, read) = prepare(&c, &pack, |_, _| {});
+        assert_eq!(read, 3);
+        assert_eq!(next.posts, 3);
+        assert_eq!(contents(&next), full(&c));
+        promote(&c, SITE, &next).unwrap();
+        assert_eq!(prepare(&c, &next, |_, _| {}).1, 0);
     }
 
     #[test]

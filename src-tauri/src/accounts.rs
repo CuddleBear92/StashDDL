@@ -226,6 +226,7 @@ impl Core {
     ) -> Result<()> {
         let mut conn = self.db.conn()?;
         let tx = conn.write_transaction()?;
+        let mut changed = false;
         {
             let own_name: Option<String> = tx
                 .query_row(
@@ -241,7 +242,8 @@ impl Core {
                 "INSERT INTO linked_accounts (service, creator_id, other_service, other_id, other_name, source)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(service, creator_id, other_service, other_id) DO UPDATE SET
-                   other_name = COALESCE(NULLIF(excluded.other_name, ''), other_name)",
+                   other_name = COALESCE(NULLIF(excluded.other_name, ''), other_name)
+                 WHERE other_name IS NOT COALESCE(NULLIF(excluded.other_name, ''), other_name)",
             )?;
             let mut removed = tx.prepare_cached(
                 "SELECT 1 FROM removed_links WHERE (service = ?1 AND creator_id = ?2 AND other_service = ?3 AND other_id = ?4) OR (service = ?3 AND creator_id = ?4 AND other_service = ?1 AND other_id = ?2)",
@@ -262,19 +264,19 @@ impl Core {
                         .collect()
                 };
                 for (s2, i2) in gone {
-                    tx.execute(
+                    changed |= tx.execute(
                         "DELETE FROM linked_accounts WHERE source = ?5 AND
                            ((service = ?1 AND creator_id = ?2 AND other_service = ?3 AND other_id = ?4)
                          OR (service = ?3 AND creator_id = ?4 AND other_service = ?1 AND other_id = ?2))",
                         params![service, creator_id, s2, i2, site.as_str()],
-                    )?;
+                    )? != 0;
                     touched.push((s2, i2));
                 }
             }
             for a in &group {
                 for b in &group {
                     if (&a.0, &a.1) != (&b.0, &b.1) && !removed.exists(params![a.0, a.1, b.0, b.1])? {
-                        st.execute(params![a.0, a.1, b.0, b.1, b.2, site.as_str()])?;
+                        changed |= st.execute(params![a.0, a.1, b.0, b.1, b.2, site.as_str()])? != 0;
                     }
                 }
             }
@@ -283,12 +285,15 @@ impl Core {
                  VALUES (?1, ?2, ?3, ?4)",
                 params![site.as_str(), service, creator_id, crate::db::now()],
             )?;
-            if !list.is_empty() || touched.len() > 1 {
+            // A refreshed list with exactly the same evidence cannot change
+            // group membership. Avoid rebuilding the graph and reconciling
+            // profile queries while holding SQLite's only writer.
+            if changed {
                 rebuild_groups(&tx, &touched)?;
             }
         }
         tx.commit()?;
-        links_changed();
+        if changed { links_changed(); }
         Ok(())
     }
 
@@ -1435,6 +1440,23 @@ mod tests {
         assert!(b.import_linked_accounts(b"{}").is_err());
         let _ = std::fs::remove_dir_all(&tmp);
         let _ = std::fs::remove_dir_all(&tmp_b);
+    }
+
+    #[test]
+    fn unchanged_link_refresh_does_not_rewrite_account_groups() {
+        let (a, tmp) = core("unchanged-links");
+        let list = vec![("patreon".to_string(), "2".to_string(), "P".to_string())];
+        a.store_linked_accounts(SiteId::Kemono, "fanbox", "1", &list, true).unwrap();
+        a.db.conn().unwrap().execute_batch("CREATE TRIGGER no_rebuild BEFORE DELETE ON account_groups
+           BEGIN SELECT RAISE(ABORT, 'unchanged group must not rebuild'); END;").unwrap();
+        a.store_linked_accounts(SiteId::Kemono, "fanbox", "1", &list, true).unwrap();
+        assert_eq!(a.account_group("fanbox", "1").unwrap().len(), 2);
+        a.db.conn().unwrap().execute_batch("DROP TRIGGER no_rebuild").unwrap();
+        // A real change still rebuilds membership and removes stale evidence.
+        a.store_linked_accounts(SiteId::Kemono, "fanbox", "1", &[], true).unwrap();
+        assert!(a.account_group("fanbox", "1").unwrap().is_empty());
+        drop(a);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

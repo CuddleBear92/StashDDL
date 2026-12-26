@@ -3186,6 +3186,38 @@ mod browse_cache_tests {
     }
 
     #[test]
+    fn refreshing_identical_packed_post_preserves_dictionary_and_export_generation() {
+        let root = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&root.path().join("cache.db")).unwrap();
+        let conn = db.conn().unwrap();
+        crate::booru_tag_store::repack(&conn, false).unwrap();
+        let b = Booru::parse("danbooru").unwrap();
+        let mut p = fixture(b, 15, &["creator:fixture", "meta:fixture"]);
+        p.md5 = Some("a".repeat(32));
+        p.file_url = Some(format!("https://example.invalid/{}.jpg", p.md5.as_ref().unwrap()));
+        conn.execute("INSERT INTO booru_contribution_tracking(site) VALUES (?1)", [b.key()]).unwrap();
+        save_post(&conn, &p, None).unwrap();
+        conn.execute("INSERT INTO booru_url_patterns(id,prefix,suffix,sharded) VALUES (1,'https://example.invalid/','.jpg',0)", []).unwrap();
+        conn.execute("UPDATE booru_posts SET file_url=CAST(1 AS BLOB) WHERE post_id='15'", []).unwrap();
+        let generation = || conn.query_row("SELECT generation FROM booru_contribution_generations WHERE site=?1 AND bucket=0",
+            [b.key()], |r| r.get::<_,i64>(0)).unwrap();
+        let before = generation();
+        save_post(&conn, &p, None).unwrap();
+        assert_eq!(generation(), before);
+        assert_eq!(conn.query_row("SELECT typeof(file_url) FROM booru_posts WHERE post_id='15'", [], |r| r.get::<_,String>(0)).unwrap(), "blob");
+        assert_eq!(conn.query_row("SELECT SUM(uses) FROM booru_tag_names", [], |r| r.get::<_,i64>(0)).unwrap(), 2);
+        p.tags.push("series:new".into());
+        p.md5 = Some("b".repeat(32));
+        p.file_url = Some(format!("https://example.invalid/{}.jpg", p.md5.as_ref().unwrap()));
+        save_post(&conn, &p, None).unwrap();
+        assert!(generation() > before);
+        let tags: String = conn.query_row("SELECT tags FROM booru_post_tags_read WHERE booru=?1 AND post_id='15'", [b.key()], |r| r.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<Vec<String>>(&tags).unwrap(), p.tags);
+        assert_eq!(conn.query_row("SELECT file_url FROM booru_posts_read WHERE post_id='15'", [], |r| r.get::<_,String>(0)).unwrap(), p.file_url.unwrap());
+        assert_eq!(conn.query_row("SELECT SUM(uses) FROM booru_tag_names", [], |r| r.get::<_,i64>(0)).unwrap(), 3);
+    }
+
+    #[test]
     fn cache_tokens_leave_the_provider_query_alone() {
         assert_eq!(browse_cache(" some_tag  other_tag "), (BrowseCache::Normal, "some_tag  other_tag".into()));
         assert_eq!(browse_cache("cache:YES creator:some_artist cache:no id:<9 id:3>"),
@@ -3931,10 +3963,26 @@ pub(crate) fn save_post(conn: &r2d2_sqlite::rusqlite::Connection, p: &BooruPost,
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
          ON CONFLICT(booru, post_id) DO UPDATE SET
            md5 = COALESCE(excluded.md5, md5), url = excluded.url,
-           tags = CASE WHEN excluded.via_hydrus THEN tags ELSE excluded.tags END,
-           tags_ids = CASE WHEN excluded.via_hydrus THEN tags_ids ELSE NULL END,
+           -- Reuse packed tags if the new ordered list is identical. Resetting
+           -- and repacking them caused dictionary counter churn and falsely
+           -- marked entire export ranges dirty on ordinary refreshes.
+           (tags, tags_ids) = (
+             SELECT CASE WHEN keep THEN booru_posts.tags ELSE excluded.tags END,
+                    CASE WHEN keep THEN booru_posts.tags_ids ELSE NULL END
+             FROM (SELECT CASE WHEN excluded.via_hydrus THEN 1
+                       WHEN booru_posts.tags_ids IS NULL OR NOT json_valid(booru_posts.tags_ids, 8) THEN 0
+                       ELSE json_array_length(booru_posts.tags_ids) = json_array_length(excluded.tags)
+                       AND (SELECT tags FROM booru_post_tags_read t
+                            WHERE t.booru=booru_posts.booru AND t.post_id=booru_posts.post_id) = excluded.tags
+                    END AS keep)
+           ),
            sources = CASE WHEN excluded.via_hydrus THEN sources ELSE excluded.sources END,
-           file_url = CASE WHEN excluded.via_hydrus THEN file_url ELSE excluded.file_url END,
+           file_url = CASE WHEN excluded.via_hydrus THEN file_url
+                           WHEN typeof(booru_posts.file_url)='blob'
+                            AND COALESCE(excluded.md5, booru_posts.md5) IS booru_posts.md5
+                            AND excluded.file_url IS (SELECT file_url FROM booru_posts_read p
+                                                       WHERE p.rowid=booru_posts.rowid)
+                           THEN booru_posts.file_url ELSE excluded.file_url END,
            width = COALESCE(excluded.width, width), height = COALESCE(excluded.height, height),
            via_hydrus = via_hydrus AND excluded.via_hydrus, fetched_at = excluded.fetched_at,
            sha256 = COALESCE(excluded.sha256, sha256),

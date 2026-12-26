@@ -1,4 +1,5 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use r2d2::{Pool, PooledConnection};
 use r2d2_sqlite::rusqlite::{self, params, OptionalExtension};
@@ -98,6 +99,7 @@ mod function_tests {
 #[derive(Clone)]
 pub struct Db {
     pool: Pool<SqliteConnectionManager>,
+    path: Arc<PathBuf>,
 }
 
 impl Db {
@@ -117,7 +119,20 @@ impl Db {
             .min_idle(Some(4))
             .connection_timeout(std::time::Duration::from_secs(60))
             .build(manager)?;
-        Ok(Db { pool })
+        Ok(Db { pool, path: Arc::new(path.to_owned()) })
+    }
+
+    /// The exporter has its own single-job gate. Keep its potentially
+    /// lengthy scans off the foreground pool, initialising the same SQLite
+    /// policy without running migrations or creating another database.
+    pub(crate) fn export_connection(&self) -> Result<rusqlite::Connection> {
+        let conn = rusqlite::Connection::open_with_flags(
+            self.path.as_path(), rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        conn.execute_batch(PRAGMAS)?;
+        add_functions(&conn)?;
+        Ok(conn)
     }
 
     #[track_caller]
