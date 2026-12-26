@@ -605,7 +605,7 @@ Every push to `main` publishes a numbered release, `v<major>.<minor>.<build>`, w
 comes from `version` in `src-tauri/tauri.conf.json` and the build number counts up. Bump major.minor
 there when you want a new series. Each release has:
 
-- **Windows**: `-setup.exe` (NSIS), `.msi`, and `-portable.zip` (`StashDDL.exe` plus a `portable`
+- **Windows**: `-setup.exe` (NSIS), `.msi`, and `-portable.zip` (`TheArgonaut.exe` plus a `portable`
   marker).
 - **macOS**: a universal `.dmg` (paused for now; macOS builds aren't made until they're switched
   back on in `.github/workflows/build.yml`).
@@ -626,7 +626,8 @@ Settings → Updates) and shows **Install & restart** in the sidebar when there'
   to bring it up. The tray icon is always there, with *Quit* in its menu.
 - Installed Windows builds, macOS and the AppImage update through Tauri's signed updater.
 - The portable Windows build downloads the new signed `…-portable.exe`, checks its signature, swaps
-  itself in place and restarts. Your `StashDDL-data` folder is untouched.
+  itself in place and restarts. Your `Argonaut-data` folder is untouched. The legacy signed
+  portable executable name remains an alias for older clients.
 - `.deb` and `.rpm` installs link to the release page instead.
 
 Every update is checked against the public key in `tauri.conf.json`. CI signs with the repository

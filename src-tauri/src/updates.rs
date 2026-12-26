@@ -4,8 +4,8 @@
 //!   Linux) use Tauri's signed updater, which reads `latest.json` from the
 //!   newest GitHub release.
 //! * The portable Windows build replaces its own exe: it downloads
-//!   `StashDDL_<v>_x64-portable.exe` from the same release, verifies the
-//!   minisign signature against the public key embedded in the app, renames
+//!   `Argonaut_<v>_x64-portable.exe` (or the legacy name) from the same release,
+//!   verifies the minisign signature against the public key embedded in the app, renames
 //!   the running exe to `.old`, installs the replacement and relaunches.
 //!   A legacy default filename is migrated on a supported upgrade.
 //! * .deb/.rpm installs are owned by the system package manager, so they only
@@ -488,20 +488,29 @@ pub fn cleanup_old_exe() {
     }
 }
 
+// Prefer the branded asset, but older releases only have the original name.
+async fn portable_signature(
+    client: &reqwest::Client,
+    release: &str,
+    version: &str,
+) -> Result<(String, String)> {
+    let mut base = format!("{release}/Argonaut_{version}_x64-portable.exe");
+    let mut response = client.get(format!("{base}.sig")).send().await?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        base = format!("{release}/StashDDL_{version}_x64-portable.exe");
+        response = client.get(format!("{base}.sig")).send().await?;
+    }
+    Ok((base, response.error_for_status()?.text().await?))
+}
+
 async fn download_portable(app: &AppHandle<Rt>, core: &Core, version: &str) -> Result<(Vec<u8>, String)> {
-    let base = format!("https://github.com/{REPO}/releases/download/v{version}/StashDDL_{version}_x64-portable.exe");
+    let release = format!("https://github.com/{REPO}/releases/download/v{version}");
     let client = core
         .http
         .builder()?
         .user_agent("StashDDL-updater")
         .build()?;
-    let sig = client
-        .get(format!("{base}.sig"))
-        .send()
-        .await?
-        .error_for_status()?
-        .text()
-        .await?;
+    let (base, sig) = portable_signature(&client, &release, version).await?;
     let resp = client.get(&base).send().await?.error_for_status()?;
     let total = resp.content_length();
     let mut bytes = Vec::with_capacity(total.unwrap_or(0) as usize);
@@ -592,6 +601,43 @@ pub(crate) fn swap_portable(app: &AppHandle<Rt>, version: &str, bytes: &[u8]) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn portable_asset_prefers_brand_and_falls_back_only_if_missing() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (status, expected) in [(200, Some("Argonaut")), (404, Some("StashDDL")), (503, None)] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let release = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let count = if status == 404 { 2 } else { 1 };
+                for i in 0..count {
+                    let (mut sock, _) = listener.accept().await.unwrap();
+                    let mut buf = Vec::new();
+                    while !buf.ends_with(b"\r\n") && buf.len() < 4096 {
+                        buf.push(sock.read_u8().await.unwrap());
+                    }
+                    let request = String::from_utf8_lossy(&buf);
+                    let prefix = if i == 0 { "Argonaut" } else { "StashDDL" };
+                    assert!(request.starts_with(&format!("GET /{prefix}_0.2.999_x64-portable.exe.sig ")));
+                    let code = if i == 0 { status } else { 200 };
+                    sock.write_all(format!("HTTP/1.1 {code} Test\r\nContent-Length: 3\r\nConnection: close\r\n\r\nsig").as_bytes()).await.unwrap();
+                }
+            });
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                portable_signature(&client, &release, "0.2.999"),
+            ).await.unwrap();
+            if let Some(prefix) = expected {
+                let (base, signature) = result.unwrap();
+                assert_eq!(base, format!("{release}/{prefix}_0.2.999_x64-portable.exe"));
+                assert_eq!(signature, "sig");
+            } else {
+                assert!(result.is_err());
+            }
+            server.await.unwrap();
+        }
+    }
 
     #[test]
     fn portable_rename_keeps_custom_and_occupied_names() {

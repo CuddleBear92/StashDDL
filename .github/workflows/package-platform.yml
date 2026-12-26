@@ -1,4 +1,4 @@
-name: Package StashDDL
+name: Package Argonaut
 
 on:
   workflow_call:
@@ -77,6 +77,10 @@ jobs:
             npx tauri build ${{ inputs.platform == 'macos' && '--target universal-apple-darwin' || '' }} --config '{"bundle":{"createUpdaterArtifacts":false}}'
           fi
 
+      # Keep the installer identity unchanged for upgrades; only brand the release files.
+      - name: Brand installer filenames
+        run: node scripts/release-names.mjs src-tauri/target/release/bundle src-tauri/target/universal-apple-darwin/release/bundle
+
       # Portable Windows build: the plain exe plus a "portable" marker, so the
       # database, settings and cache live in Argonaut-data/ beside it. The bare
       # (signed) exe is also published for the portable self-updater.
@@ -87,14 +91,17 @@ jobs:
           set -euo pipefail
           out=src-tauri/target/release/bundle/portable
           mkdir -p "$out/zip"
-          # Older portable builds fetch this exact release asset name.
-          cp src-tauri/target/release/TheArgonaut.exe "$out/StashDDL_${VERSION}_x64-portable.exe"
+          cp src-tauri/target/release/TheArgonaut.exe "$out/Argonaut_${VERSION}_x64-portable.exe"
           cp src-tauri/target/release/TheArgonaut.exe "$out/zip/TheArgonaut.exe"
           echo "Delete this file to make The Argonaut use the system app-data folder." > "$out/zip/portable"
-          (cd "$out/zip" && 7z a -tzip "../StashDDL_${VERSION}_x64-portable.zip" TheArgonaut.exe portable > /dev/null)
+          (cd "$out/zip" && 7z a -tzip "../Argonaut_${VERSION}_x64-portable.zip" TheArgonaut.exe portable > /dev/null)
           rm -rf "$out/zip"
           if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            npx tauri signer sign "$out/StashDDL_${VERSION}_x64-portable.exe"
+            npx tauri signer sign "$out/Argonaut_${VERSION}_x64-portable.exe"
+            # Existing portable clients request the legacy name directly, even
+            # when skipping versions. Keep a byte-identical signed alias.
+            cp "$out/Argonaut_${VERSION}_x64-portable.exe" "$out/StashDDL_${VERSION}_x64-portable.exe"
+            cp "$out/Argonaut_${VERSION}_x64-portable.exe.sig" "$out/StashDDL_${VERSION}_x64-portable.exe.sig"
           fi
           ls -la "$out"
 
@@ -105,8 +112,8 @@ jobs:
           dir=src-tauri/target/universal-apple-darwin/release/bundle/macos
           for f in "$dir"/*.app.tar.gz "$dir"/*.app.tar.gz.sig; do
             [ -e "$f" ] || continue
-            # StashDDL.app.tar.gz(.sig) -> StashDDL_<v>_universal.app.tar.gz(.sig)
-            mv "$f" "$dir/StashDDL_${VERSION}_universal.app.${f#*.app.}"
+            # Tauri archive -> Argonaut_<v>_universal.app.tar.gz(.sig)
+            mv "$f" "$dir/Argonaut_${VERSION}_universal.app.${f#*.app.}"
           done
           ls -la "$dir"
 

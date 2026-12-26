@@ -43,5 +43,6 @@ jobs:
           workspaces: src-tauri -> target
       - run: npm ci
       - run: npm run build
+      - run: node --test scripts/release-names.test.mjs
       - run: cargo test
         working-directory: src-tauri
